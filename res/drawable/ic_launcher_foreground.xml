@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- cyan ring -->
+    <path
+        android:strokeColor="@color/vault_blue"
+        android:strokeWidth="2"
+        android:pathData="M54,20 A34,34 0 1 1 53.99,20 Z" />
+    <!-- shackle -->
+    <path
+        android:strokeColor="@color/vault_gold"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:pathData="M40,50 V42 A14,14 0 0 1 68,42 V50" />
+    <!-- lock body -->
+    <path
+        android:fillColor="@color/vault_gold"
+        android:pathData="M41,50 H67 A6,6 0 0 1 73,56 V74 A6,6 0 0 1 67,80 H41 A6,6 0 0 1 35,74 V56 A6,6 0 0 1 41,50 Z" />
+    <!-- keyhole -->
+    <path
+        android:fillColor="@color/vault_bg"
+        android:pathData="M54,58.5 A4.5,4.5 0 1 1 54,67.5 A4.5,4.5 0 1 1 54,58.5 Z" />
+    <path
+        android:fillColor="@color/vault_bg"
+        android:pathData="M52,66 H56 L57.2,75 H50.8 Z" />
+</vector>

@@ -18,6 +18,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
 import java.io.*;
+import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -28,6 +29,8 @@ import java.util.concurrent.*;
  */
 public class MainActivity extends Activity {
     private static final int PICK_PHOTOS = 41;
+    private static final int PICK_FOLDER = 42;
+    private List<File> pendingExport;
     private TextView status;
     private Button importButton, galleryButton, resetButton;
     private LinearLayout gallery;
@@ -153,6 +156,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == PICK_FOLDER) {
+            pickerOpen = false;
+            final List<File> list = pendingExport;
+            pendingExport = null;
+            if (res != RESULT_OK || data == null || data.getData() == null
+                    || list == null || !unlocked) return;
+            exportTo(data.getData(), list);
+            return;
+        }
         if (req != PICK_PHOTOS) return;
         pickerOpen = false;
         if (res != RESULT_OK || data == null || !unlocked) return;
@@ -269,7 +281,14 @@ public class MainActivity extends Activity {
     private void buildGrid(File[] fs, List<Bitmap> bmps) {
         gallery.removeAllViews();
         thumbs.addAll(bmps);
-        addNote("Tap to view \u2022 hold to delete");
+        Button exportAll = new Button(this);
+        exportAll.setText("\u2B07  EXPORT ALL (" + fs.length + ")");
+        exportAll.setTextColor(0xFFEAF2FF);
+        exportAll.setBackgroundResource(R.drawable.tile);
+        exportAll.setOnClickListener(v -> startExport(Arrays.asList(fs)));
+        gallery.addView(exportAll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+        addNote("Tap to view \u2022 hold to export or delete");
         int cell = (getResources().getDisplayMetrics().widthPixels - dp(40)) / 3;
         LinearLayout row = null;
         for (int i = 0; i < fs.length; i++) {
@@ -286,7 +305,14 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cell - dp(4), cell - dp(4));
             lp.setMargins(dp(2), dp(2), dp(2), dp(2));
             iv.setOnClickListener(v -> showPhoto(f));
-            iv.setOnLongClickListener(v -> { confirmDelete(f); return true; });
+            iv.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(this)
+                        .setItems(new CharSequence[] { "Export", "Delete" }, (d, w) -> {
+                            if (w == 0) startExport(Collections.singletonList(f));
+                            else confirmDelete(f);
+                        }).show();
+                return true;
+            });
             row.addView(iv, lp);
         }
     }
@@ -309,7 +335,10 @@ public class MainActivity extends Activity {
                     iv.setImageBitmap(bm);
                     iv.setAdjustViewBounds(true);
                     viewer = new AlertDialog.Builder(this).setView(iv)
-                            .setPositiveButton("Close", null).create();
+                            .setPositiveButton("Close", null)
+                            .setNeutralButton("Export",
+                                    (d, w) -> startExport(Collections.singletonList(file)))
+                            .create();
                     viewer.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                     viewer.setOnDismissListener(d -> bm.recycle());
                     viewer.show();
@@ -344,6 +373,83 @@ public class MainActivity extends Activity {
                     try { VaultCrypto.deleteKey(); } catch (Exception ignored) { }
                     lock("Vault reset. All stored photos were deleted.");
                 }).show();
+    }
+
+    // ---------- export ----------
+
+    private void startExport(final List<File> list) {
+        if (!unlocked || list.isEmpty()) return;
+        new AlertDialog.Builder(this).setTitle("Export " + list.size() + " photo(s)")
+                .setMessage("Exported photos are saved decrypted in the folder you choose and"
+                        + " are no longer protected by LifeVault. Copies also stay in the vault.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Choose folder", (d, w) -> {
+                    pendingExport = new ArrayList<>(list);
+                    pickerOpen = true;
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    startActivityForResult(i, PICK_FOLDER);
+                }).show();
+    }
+
+    private void exportTo(final Uri tree, final List<File> list) {
+        status.setText("Exporting " + list.size() + " photo(s)\u2026");
+        executor.execute(() -> {
+            int done = 0;
+            Exception error = null;
+            try {
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(
+                        tree, DocumentsContract.getTreeDocumentId(tree));
+                String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+                        .format(new Date());
+                for (File f : list) {
+                    byte[] bytes = VaultCrypto.decrypt(f);
+                    String ext = extFor(bytes);
+                    Uri doc = DocumentsContract.createDocument(getContentResolver(), parent,
+                            mimeFor(ext), "LifeVault_" + stamp + "_" + (done + 1) + "." + ext);
+                    if (doc == null) throw new IOException("Could not create a file in that folder.");
+                    try (OutputStream out = getContentResolver().openOutputStream(doc)) {
+                        if (out == null) throw new IOException("Could not write to that folder.");
+                        out.write(bytes);
+                    }
+                    done++;
+                }
+            } catch (Exception e) { error = e; }
+            final int fDone = done;
+            final Exception fErr = error;
+            runOnUiThread(() -> {
+                if (fErr instanceof UserNotAuthenticatedException) {
+                    lock("Session expired after exporting " + fDone + " photo(s). Unlock and try again.");
+                } else if (fErr != null) {
+                    status.setText(fDone + " exported. Error: " + fErr.getMessage());
+                } else {
+                    status.setText(fDone + " photo(s) exported. Copies stay in the vault.");
+                }
+            });
+        });
+    }
+
+    private static String extFor(byte[] b) {
+        if (b.length > 12) {
+            if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8) return "jpg";
+            if ((b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return "png";
+            if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F') return "gif";
+            if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
+                    && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return "webp";
+            if (b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') return "heic";
+        }
+        return "jpg";
+    }
+
+    private static String mimeFor(String ext) {
+        switch (ext) {
+            case "png": return "image/png";
+            case "gif": return "image/gif";
+            case "webp": return "image/webp";
+            case "heic": return "image/heic";
+            default: return "image/jpeg";
+        }
     }
 
     @Override protected void onStop() {

@@ -1,4 +1,4 @@
-# LifeVault v2 — Native Android Java (No Gradle)
+# LifeVault v2.1 — Native Android Java (No Gradle)
 
 Developer: Bain Amigo. App ID `com.bainamigo.lifevault`. Android 9 (API 28)+.
 
@@ -6,6 +6,8 @@ Developer: Bain Amigo. App ID `com.bainamigo.lifevault`. Android 9 (API 28)+.
 - Unlock with the system prompt: fingerprint, or face on phones with *strong*
   face biometrics; on Android 11+ the screen PIN/pattern is the fallback
 - Hidden Gallery: thumbnail grid, tap to view, hold to delete
+- Export: one photo (viewer or hold), or EXPORT ALL, to any folder you pick
+  (saved decrypted; copies stay in the vault)
 - Import with MOVE (originals deleted after encrypt + verify) or COPY
 - AES-256-GCM, Android Keystore key that itself requires recent authentication
   (120 s window), so the app cannot decrypt without the user unlocking
@@ -48,3 +50,8 @@ git tag v2.0.0 && git push origin v2.0.0
 
 Bump `android:versionCode` in AndroidManifest.xml for every release, or
 Android will refuse to install it as an update.
+
+## Launcher icon
+Adaptive icon (gold padlock, cyan ring, dark navy background) with a
+single-colour version for Android 13+ themed icons. Files: `res/mipmap-anydpi-v26/ic_launcher.xml`,
+`res/drawable/ic_launcher_foreground.xml`, `res/drawable/ic_launcher_monochrome.xml`.
