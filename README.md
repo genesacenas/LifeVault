@@ -1,4 +1,4 @@
-# LifeVault v2.1.1 — Native Android Java (No Gradle)
+# LifeVault v2.2 — Native Android Java (No Gradle)
 
 Developer: Bain Amigo. App ID `com.bainamigo.lifevault`. Android 9 (API 28)+.
 
@@ -8,6 +8,10 @@ Developer: Bain Amigo. App ID `com.bainamigo.lifevault`. Android 9 (API 28)+.
 - Hidden Gallery: thumbnail grid, tap to view, hold to delete
 - Export: one photo (viewer or hold), or EXPORT ALL, to any folder you pick
   (saved decrypted; copies stay in the vault)
+- Encrypted Backup / Restore: one `.lvb` file protected by a password you choose
+  (PBKDF2-HMAC-SHA256, 600k iterations, AES-256-GCM per photo). It restores on a
+  fresh install, because the vault's Keystore key is deleted when the app is uninstalled.
+  There is no password recovery. Restoring the same backup twice creates duplicates.
 - Import with MOVE (originals deleted after encrypt + verify) or COPY
 - AES-256-GCM, Android Keystore key that itself requires recent authentication
   (120 s window), so the app cannot decrypt without the user unlocking

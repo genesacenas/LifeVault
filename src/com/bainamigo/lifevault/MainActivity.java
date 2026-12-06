@@ -14,6 +14,7 @@ import android.os.CancellationSignal;
 import android.provider.DocumentsContract;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.UserNotAuthenticatedException;
+import android.text.InputType;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
@@ -21,6 +22,7 @@ import java.io.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.*;
+import javax.crypto.BadPaddingException;
 
 /**
  * LifeVault v2. Unlock uses the system prompt (fingerprint/face where the
@@ -30,9 +32,12 @@ import java.util.concurrent.*;
 public class MainActivity extends Activity {
     private static final int PICK_PHOTOS = 41;
     private static final int PICK_FOLDER = 42;
+    private static final int PICK_BACKUP_SAVE = 43;
+    private static final int PICK_RESTORE = 44;
+    private char[] pendingBackupPassword;
     private List<File> pendingExport;
     private TextView status;
-    private Button importButton, galleryButton, resetButton;
+    private Button importButton, galleryButton, resetButton, backupButton, restoreButton;
     private LinearLayout gallery;
     private boolean unlocked, pickerOpen, galleryOpen, moveOriginals;
     private int gen = 0;
@@ -65,6 +70,10 @@ public class MainActivity extends Activity {
             if (unlocked) { galleryOpen = !galleryOpen; renderGallery(); }
         });
         resetButton.setOnClickListener(v -> { if (unlocked) confirmReset(); });
+        backupButton = findViewById(R.id.btnBackup);
+        restoreButton = findViewById(R.id.btnRestore);
+        backupButton.setOnClickListener(v -> { if (unlocked) startBackup(); });
+        restoreButton.setOnClickListener(v -> { if (unlocked) startRestore(); });
         setUnlockedUi(false);
     }
 
@@ -115,7 +124,7 @@ public class MainActivity extends Activity {
     }
 
     private void setUnlockedUi(boolean on) {
-        Button[] all = { importButton, galleryButton, resetButton };
+        Button[] all = { importButton, galleryButton, resetButton, backupButton, restoreButton };
         for (Button x : all) { x.setEnabled(on); x.setAlpha(on ? 1f : 0.4f); }
         renderGallery();
     }
@@ -123,6 +132,10 @@ public class MainActivity extends Activity {
     private void lock(String message) {
         unlocked = false;
         galleryOpen = false;
+        if (pendingBackupPassword != null) {
+            Arrays.fill(pendingBackupPassword, '\0');
+            pendingBackupPassword = null;
+        }
         if (viewer != null) { viewer.dismiss(); viewer = null; }
         setUnlockedUi(false);
         status.setText(message);
@@ -163,6 +176,27 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == PICK_BACKUP_SAVE) {
+            pickerOpen = false;
+            final char[] savedPassword = pendingBackupPassword;
+            pendingBackupPassword = null;
+            if (savedPassword == null) return;
+            if (res != RESULT_OK || data == null || data.getData() == null || !unlocked) {
+                Arrays.fill(savedPassword, '\0');
+                return;
+            }
+            runBackup(data.getData(), savedPassword);
+            return;
+        }
+        if (req == PICK_RESTORE) {
+            pickerOpen = false;
+            if (res != RESULT_OK || data == null || data.getData() == null || !unlocked) return;
+            final Uri source = data.getData();
+            promptPassword("Backup password",
+                    "Enter the password you chose when you made this backup.", false,
+                    entered -> runRestore(source, entered));
+            return;
+        }
         if (req == PICK_FOLDER) {
             pickerOpen = false;
             final List<File> list = pendingExport;
@@ -385,6 +419,145 @@ public class MainActivity extends Activity {
         }
         try { VaultCrypto.deleteKey(); } catch (Exception ignored) { }
         lock("Vault reset. All stored photos were deleted.");
+    }
+
+    // ---------- encrypted backup / restore ----------
+
+    private interface PasswordHandler { void onPassword(char[] password); }
+
+    private EditText passwordField(String hint) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        return e;
+    }
+
+    private static char[] chars(EditText e) {
+        char[] c = new char[e.length()];
+        e.getText().getChars(0, c.length, c, 0);
+        return c;
+    }
+
+    private void promptPassword(String title, String message, final boolean confirm,
+                                final PasswordHandler handler) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        final EditText first = passwordField("Password");
+        box.addView(first);
+        final EditText second = confirm ? passwordField("Repeat password") : null;
+        if (second != null) box.addView(second);
+        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title)
+                .setMessage(message).setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("OK", null).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    char[] a = chars(first);
+                    if (confirm && a.length < 8) {
+                        first.setError("Use at least 8 characters");
+                        return;
+                    }
+                    if (confirm && !Arrays.equals(a, chars(second))) {
+                        second.setError("Passwords do not match");
+                        return;
+                    }
+                    if (a.length == 0) { first.setError("Enter the password"); return; }
+                    dialog.dismiss();
+                    handler.onPassword(a);
+                }));
+        dialog.show();
+    }
+
+    private void startBackup() {
+        if (files().length == 0) { status.setText("Nothing to back up yet."); return; }
+        promptPassword("Backup password",
+                "This password encrypts the backup file. You need it to restore after"
+                        + " reinstalling. If you forget it, the backup cannot be opened.",
+                true, chosen -> {
+                    pendingBackupPassword = chosen;
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/octet-stream");
+                    i.putExtra(Intent.EXTRA_TITLE, "LifeVault_Backup_"
+                            + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(new Date())
+                            + ".lvb");
+                    pickerOpen = true;
+                    startActivityForResult(i, PICK_BACKUP_SAVE);
+                });
+    }
+
+    private void runBackup(final Uri dest, final char[] password) {
+        status.setText("Encrypting backup\u2026 this can take a few seconds");
+        final List<File> list = Arrays.asList(files());
+        executor.execute(() -> {
+            Exception error = null;
+            try (OutputStream out = getContentResolver().openOutputStream(dest)) {
+                if (out == null) throw new IOException("Could not write the backup file.");
+                BackupCrypto.write(out, password, list);
+            } catch (Exception e) {
+                error = e;
+                try { DocumentsContract.deleteDocument(getContentResolver(), dest); }
+                catch (Exception ignored) { }
+            }
+            Arrays.fill(password, '\0');
+            final Exception fErr = error;
+            runOnUiThread(() -> {
+                if (fErr instanceof UserNotAuthenticatedException) {
+                    lock("Session expired. Unlock and try the backup again.");
+                } else if (fErr != null) {
+                    status.setText("Backup failed: " + fErr.getMessage());
+                } else {
+                    status.setText("Backup saved (" + list.size()
+                            + " photo(s)). Keep the file and its password safe.");
+                }
+            });
+        });
+    }
+
+    private void startRestore() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        pickerOpen = true;
+        startActivityForResult(i, PICK_RESTORE);
+    }
+
+    private void runRestore(final Uri source, final char[] password) {
+        status.setText("Restoring\u2026 this can take a few seconds");
+        executor.execute(() -> {
+            final int[] restored = { 0 };
+            Exception error = null;
+            try (InputStream in = getContentResolver().openInputStream(source)) {
+                if (in == null) throw new IOException("Could not open the backup file.");
+                BackupCrypto.read(in, password, (photo, index) -> {
+                    VaultCrypto.encrypt(new ByteArrayInputStream(photo), vaultDir,
+                            UUID.randomUUID().toString());
+                    Arrays.fill(photo, (byte) 0);
+                    restored[0]++;
+                });
+            } catch (Exception e) {
+                error = e;
+            }
+            Arrays.fill(password, '\0');
+            final Exception fErr = error;
+            runOnUiThread(() -> {
+                if (fErr instanceof UserNotAuthenticatedException) {
+                    lock("Session expired after restoring " + restored[0]
+                            + " photo(s). Unlock and restore again (duplicates are possible).");
+                    return;
+                }
+                if (fErr instanceof BadPaddingException) {
+                    status.setText("Wrong password, or the backup file is damaged.");
+                } else if (fErr != null) {
+                    status.setText(restored[0] + " restored. Error: " + fErr.getMessage());
+                } else {
+                    status.setText(restored[0] + " photo(s) restored into the vault.");
+                }
+                if (unlocked && galleryOpen) renderGallery();
+            });
+        });
     }
 
     // ---------- export ----------
