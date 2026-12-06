@@ -1,0 +1,353 @@
+package com.bainamigo.lifevault;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.BiometricPrompt;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.hardware.biometrics.BiometricManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.provider.DocumentsContract;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import android.security.keystore.UserNotAuthenticatedException;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+/**
+ * LifeVault v2. Unlock uses the system prompt (fingerprint/face where the
+ * device supports strong biometrics, or the screen lock). The Keystore key
+ * itself needs that recent authentication.
+ */
+public class MainActivity extends Activity {
+    private static final int PICK_PHOTOS = 41;
+    private TextView status;
+    private Button importButton, galleryButton, resetButton;
+    private LinearLayout gallery;
+    private boolean unlocked, pickerOpen, galleryOpen, moveOriginals;
+    private int gen = 0;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final List<Bitmap> thumbs = new ArrayList<>();
+    private AlertDialog viewer;
+    private File vaultDir;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        // No screenshots, and no photo preview in the Recents screen.
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE);
+        setContentView(R.layout.activity_main);
+        vaultDir = new File(getFilesDir(), "private_vault");
+        if (!vaultDir.exists()) vaultDir.mkdirs();
+
+        findViewById(R.id.scroll).setOnApplyWindowInsetsListener((v, ins) -> {
+            v.setPadding(0, ins.getSystemWindowInsetTop(), 0, ins.getSystemWindowInsetBottom());
+            return ins;
+        });
+        status = findViewById(R.id.txtStatus);
+        gallery = findViewById(R.id.gallery);
+        importButton = findViewById(R.id.btnImport);
+        galleryButton = findViewById(R.id.btnGallery);
+        resetButton = findViewById(R.id.btnReset);
+        findViewById(R.id.btnUnlock).setOnClickListener(v -> authenticate());
+        importButton.setOnClickListener(v -> { if (unlocked) askImportMode(); });
+        galleryButton.setOnClickListener(v -> {
+            if (unlocked) { galleryOpen = !galleryOpen; renderGallery(); }
+        });
+        resetButton.setOnClickListener(v -> { if (unlocked) confirmReset(); });
+        setUnlockedUi(false);
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    // ---------- unlock / lock ----------
+
+    private void authenticate() {
+        try {
+            BiometricPrompt.Builder b = new BiometricPrompt.Builder(this)
+                    .setTitle("Unlock LifeVault")
+                    .setSubtitle("Verify your identity");
+            if (Build.VERSION.SDK_INT >= 30) {
+                // Strong biometric, or the screen lock as a fallback.
+                b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG
+                        | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+            } else {
+                b.setNegativeButton("Cancel", getMainExecutor(),
+                        (d, w) -> status.setText("Authentication cancelled"));
+            }
+            b.build().authenticate(new CancellationSignal(), getMainExecutor(),
+                    new BiometricPrompt.AuthenticationCallback() {
+                @Override public void onAuthenticationSucceeded(
+                        BiometricPrompt.AuthenticationResult result) {
+                    unlocked = true;
+                    setUnlockedUi(true);
+                    status.setText("Vault unlocked \u2022 encrypted storage active");
+                }
+                @Override public void onAuthenticationError(int code, CharSequence message) {
+                    status.setText("Authentication: " + message);
+                }
+                @Override public void onAuthenticationFailed() {
+                    status.setText("Not recognized. Try again.");
+                }
+            });
+        } catch (Exception e) {
+            status.setText("Unlock unavailable: " + e.getMessage());
+        }
+    }
+
+    private void setUnlockedUi(boolean on) {
+        Button[] all = { importButton, galleryButton, resetButton };
+        for (Button x : all) { x.setEnabled(on); x.setAlpha(on ? 1f : 0.4f); }
+        renderGallery();
+    }
+
+    private void lock(String message) {
+        unlocked = false;
+        galleryOpen = false;
+        if (viewer != null) { viewer.dismiss(); viewer = null; }
+        setUnlockedUi(false);
+        status.setText(message);
+    }
+
+    private void handleCryptoError(Exception e) {
+        if (e instanceof UserNotAuthenticatedException) {
+            lock("Session expired. Unlock again.");
+        } else if (e instanceof KeyPermanentlyInvalidatedException) {
+            status.setText("The vault key was invalidated. Reset the vault to start over.");
+        } else {
+            status.setText("Error: " + e.getMessage());
+        }
+    }
+
+    // ---------- import (move or copy) ----------
+
+    private void askImportMode() {
+        new AlertDialog.Builder(this).setTitle("Import photos")
+                .setMessage("MOVE deletes each original after it is encrypted and verified."
+                        + " COPY leaves the originals where they are.")
+                .setPositiveButton("Move", (d, w) -> choosePhotos(true))
+                .setNegativeButton("Copy", (d, w) -> choosePhotos(false))
+                .setNeutralButton("Cancel", null).show();
+    }
+
+    private void choosePhotos(boolean move) {
+        moveOriginals = move;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        pickerOpen = true;
+        startActivityForResult(intent, PICK_PHOTOS);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != PICK_PHOTOS) return;
+        pickerOpen = false;
+        if (res != RESULT_OK || data == null || !unlocked) return;
+        final List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++)
+                uris.add(data.getClipData().getItemAt(i).getUri());
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        final boolean move = moveOriginals;
+        status.setText("Encrypting " + uris.size() + " photo(s)\u2026");
+        executor.execute(() -> {
+            int done = 0, deleted = 0;
+            Exception error = null;
+            for (Uri u : uris) {
+                try {
+                    File f = encryptUri(u);
+                    if (f == null) continue;
+                    try { VaultCrypto.verify(f); }
+                    catch (Exception ve) { f.delete(); throw ve; }
+                    done++;
+                    if (move) {
+                        try {
+                            if (DocumentsContract.deleteDocument(getContentResolver(), u)) deleted++;
+                        } catch (Exception ignored) { }
+                    }
+                } catch (Exception e) { error = e; break; }
+            }
+            final int fDone = done, fDel = deleted;
+            final Exception fErr = error;
+            runOnUiThread(() -> {
+                if (fErr instanceof UserNotAuthenticatedException) {
+                    lock("Session expired after " + fDone + " photo(s). Unlock and import the rest.");
+                    return;
+                }
+                String s = fDone + " photo(s) encrypted";
+                if (move) {
+                    s += ", " + fDel + " original(s) deleted";
+                    if (fDel < fDone) s += " (delete the rest yourself; the source app blocked it)";
+                }
+                if (fErr != null) s += ". Error: " + fErr.getMessage();
+                status.setText(s);
+                if (unlocked && galleryOpen) renderGallery();
+            });
+        });
+    }
+
+    private File encryptUri(Uri uri) throws Exception {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return null;
+            return VaultCrypto.encrypt(in, vaultDir, UUID.randomUUID().toString());
+        }
+    }
+
+    // ---------- hidden gallery ----------
+
+    private File[] files() {
+        File[] f = vaultDir.listFiles((d, n) -> n.endsWith(".lvp"));
+        if (f == null) return new File[0];
+        Arrays.sort(f, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        return f;
+    }
+
+    private static Bitmap decode(byte[] b, int max) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(b, 0, b.length, o);
+        int s = 1;
+        while (Math.max(o.outWidth, o.outHeight) / s > max * 2) s *= 2;
+        o = new BitmapFactory.Options();
+        o.inSampleSize = s;
+        return BitmapFactory.decodeByteArray(b, 0, b.length, o);
+    }
+
+    private void addNote(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(0xFF9DB6D2);
+        t.setTextSize(13);
+        t.setPadding(0, dp(8), 0, dp(8));
+        gallery.addView(t);
+    }
+
+    private void renderGallery() {
+        final int myGen = ++gen;
+        gallery.removeAllViews();
+        for (Bitmap b : thumbs) if (b != null) b.recycle();
+        thumbs.clear();
+        if (!unlocked || !galleryOpen) { gallery.setVisibility(View.GONE); return; }
+        gallery.setVisibility(View.VISIBLE);
+        final File[] fs = files();
+        if (fs.length == 0) { addNote("Your vault is empty. Import photos to get started."); return; }
+        addNote("Decrypting\u2026");
+        executor.execute(() -> {
+            final List<Bitmap> out = new ArrayList<>();
+            Exception error = null;
+            for (File f : fs) {
+                try { out.add(decode(VaultCrypto.decrypt(f), 300)); }
+                catch (Exception e) { error = e; break; }
+            }
+            final Exception fErr = error;
+            runOnUiThread(() -> {
+                if (myGen != gen || !unlocked || !galleryOpen) {
+                    for (Bitmap b : out) if (b != null) b.recycle();
+                    return;
+                }
+                if (fErr != null) { gallery.removeAllViews(); handleCryptoError(fErr); return; }
+                buildGrid(fs, out);
+            });
+        });
+    }
+
+    private void buildGrid(File[] fs, List<Bitmap> bmps) {
+        gallery.removeAllViews();
+        thumbs.addAll(bmps);
+        addNote("Tap to view \u2022 hold to delete");
+        int cell = (getResources().getDisplayMetrics().widthPixels - dp(40)) / 3;
+        LinearLayout row = null;
+        for (int i = 0; i < fs.length; i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                gallery.addView(row);
+            }
+            final File f = fs[i];
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setBackgroundColor(0xFF0B1A32);
+            if (bmps.get(i) != null) iv.setImageBitmap(bmps.get(i));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cell - dp(4), cell - dp(4));
+            lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+            iv.setOnClickListener(v -> showPhoto(f));
+            iv.setOnLongClickListener(v -> { confirmDelete(f); return true; });
+            row.addView(iv, lp);
+        }
+    }
+
+    private void showPhoto(final File file) {
+        if (!unlocked) return;
+        executor.execute(() -> {
+            try {
+                byte[] bytes = VaultCrypto.decrypt(file);
+                int px = Math.max(getResources().getDisplayMetrics().widthPixels,
+                        getResources().getDisplayMetrics().heightPixels);
+                final Bitmap bm = decode(bytes, px);
+                runOnUiThread(() -> {
+                    if (!unlocked || bm == null) {
+                        if (bm != null) bm.recycle();
+                        else status.setText("Unsupported or damaged image.");
+                        return;
+                    }
+                    ImageView iv = new ImageView(this);
+                    iv.setImageBitmap(bm);
+                    iv.setAdjustViewBounds(true);
+                    viewer = new AlertDialog.Builder(this).setView(iv)
+                            .setPositiveButton("Close", null).create();
+                    viewer.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    viewer.setOnDismissListener(d -> bm.recycle());
+                    viewer.show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> handleCryptoError(e));
+            }
+        });
+    }
+
+    private void confirmDelete(final File file) {
+        new AlertDialog.Builder(this).setTitle("Delete photo?")
+                .setMessage("This encrypted photo will be permanently deleted.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) -> {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                    renderGallery();
+                }).show();
+    }
+
+    private void confirmReset() {
+        new AlertDialog.Builder(this).setTitle("Reset LifeVault?")
+                .setMessage("This permanently deletes every encrypted photo and the vault key.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete everything", (d, w) -> {
+                    File[] fs = vaultDir.listFiles();
+                    if (fs != null) for (File f : fs) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                    try { VaultCrypto.deleteKey(); } catch (Exception ignored) { }
+                    lock("Vault reset. All stored photos were deleted.");
+                }).show();
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        if (!pickerOpen) lock("Vault locked");
+    }
+}

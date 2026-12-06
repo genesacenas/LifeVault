@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vault_bg">#050B18</color>
+    <color name="vault_panel">#0B1A32</color>
+    <color name="vault_blue">#00CFFF</color>
+    <color name="vault_blue_light">#8BEAFF</color>
+    <color name="vault_gold">#F5C451</color>
+    <color name="vault_text">#F3F8FF</color>
+    <color name="vault_muted">#9DB6D2</color>
+    <color name="vault_border">#17649A</color>
+</resources>

@@ -1,2 +1,50 @@
-# LifeVault
-Personal digital file protection 
+# LifeVault v2 — Native Android Java (No Gradle)
+
+Developer: Bain Amigo. App ID `com.bainamigo.lifevault`. Android 9 (API 28)+.
+
+## Features
+- Unlock with the system prompt: fingerprint, or face on phones with *strong*
+  face biometrics; on Android 11+ the screen PIN/pattern is the fallback
+- Hidden Gallery: thumbnail grid, tap to view, hold to delete
+- Import with MOVE (originals deleted after encrypt + verify) or COPY
+- AES-256-GCM, Android Keystore key that itself requires recent authentication
+  (120 s window), so the app cannot decrypt without the user unlocking
+- Screenshots blocked, Recents preview hidden (FLAG_SECURE), viewer closes on lock
+- Reset Vault deletes all photos and the key
+- Encryption/decryption runs off the main thread; images are downsampled
+
+## Notes
+- Needs a screen lock set on the phone (Keystore requirement).
+- MOVE only deletes originals if the source app allows it; otherwise the app says so.
+- Adding a fingerprint does not invalidate the key (trade-off: convenience).
+- Not a certified security product; get a security review before wide release.
+- Not compiled in the generation environment; run `./build.sh` with JDK 17+,
+  Android SDK platform 35, build-tools (aapt2, d8, zipalign, apksigner) and `zip`.
+
+## GitHub Actions (build + release)
+Put this project at the repo root, then:
+
+- `.github/workflows/build.yml` runs on every push/PR and uploads
+  `LifeVault-debug.apk` as a workflow artifact.
+- `.github/workflows/release.yml` runs when you push a tag like `v2.0.0` and
+  publishes `lifevault-v2.0.0.apk` to a GitHub release, signed with your
+  permanent keystore so later versions install over earlier ones.
+
+One-time setup (keep the keystore file safe; losing it means users must uninstall):
+
+```bash
+keytool -genkeypair -v -keystore lifevault-release.jks -alias lifevault \
+  -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 lifevault-release.jks > ks.b64        # Termux/Linux
+```
+
+In GitHub: Settings > Secrets and variables > Actions, add
+`KEYSTORE_B64` (contents of ks.b64), `KEYSTORE_PASSWORD`, `KEY_ALIAS`
+(`lifevault`) and `KEY_PASSWORD`. Then publish:
+
+```bash
+git tag v2.0.0 && git push origin v2.0.0
+```
+
+Bump `android:versionCode` in AndroidManifest.xml for every release, or
+Android will refuse to install it as an update.
