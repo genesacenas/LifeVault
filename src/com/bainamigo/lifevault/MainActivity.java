@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
         importButton = findViewById(R.id.btnImport);
         galleryButton = findViewById(R.id.btnGallery);
         resetButton = findViewById(R.id.btnReset);
-        findViewById(R.id.btnUnlock).setOnClickListener(v -> authenticate());
+        findViewById(R.id.btnUnlock).setOnClickListener(v -> unlockVault());
         importButton.setOnClickListener(v -> { if (unlocked) askImportMode(); });
         galleryButton.setOnClickListener(v -> {
             if (unlocked) { galleryOpen = !galleryOpen; renderGallery(); }
@@ -74,10 +74,19 @@ public class MainActivity extends Activity {
 
     // ---------- unlock / lock ----------
 
-    private void authenticate() {
+    private void unlockVault() {
+        authenticate("Unlock LifeVault", () -> {
+            unlocked = true;
+            setUnlockedUi(true);
+            status.setText("Vault unlocked \u2022 encrypted storage active");
+        });
+    }
+
+    /** Shows the system biometric / screen-lock prompt and runs onSuccess after it passes. */
+    private void authenticate(final String title, final Runnable onSuccess) {
         try {
             BiometricPrompt.Builder b = new BiometricPrompt.Builder(this)
-                    .setTitle("Unlock LifeVault")
+                    .setTitle(title)
                     .setSubtitle("Verify your identity");
             if (Build.VERSION.SDK_INT >= 30) {
                 // Strong biometric, or the screen lock as a fallback.
@@ -91,9 +100,7 @@ public class MainActivity extends Activity {
                     new BiometricPrompt.AuthenticationCallback() {
                 @Override public void onAuthenticationSucceeded(
                         BiometricPrompt.AuthenticationResult result) {
-                    unlocked = true;
-                    setUnlockedUi(true);
-                    status.setText("Vault unlocked \u2022 encrypted storage active");
+                    onSuccess.run();
                 }
                 @Override public void onAuthenticationError(int code, CharSequence message) {
                     status.setText("Authentication: " + message);
@@ -362,17 +369,22 @@ public class MainActivity extends Activity {
 
     private void confirmReset() {
         new AlertDialog.Builder(this).setTitle("Reset LifeVault?")
-                .setMessage("This permanently deletes every encrypted photo and the vault key.")
+                .setMessage("This permanently deletes every encrypted photo and the vault key."
+                        + " You will be asked to verify your identity again.")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Delete everything", (d, w) -> {
-                    File[] fs = vaultDir.listFiles();
-                    if (fs != null) for (File f : fs) {
-                        //noinspection ResultOfMethodCallIgnored
-                        f.delete();
-                    }
-                    try { VaultCrypto.deleteKey(); } catch (Exception ignored) { }
-                    lock("Vault reset. All stored photos were deleted.");
-                }).show();
+                .setPositiveButton("Continue", (d, w) ->
+                        authenticate("Confirm vault reset", this::wipeVault))
+                .show();
+    }
+
+    private void wipeVault() {
+        File[] fs = vaultDir.listFiles();
+        if (fs != null) for (File f : fs) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+        try { VaultCrypto.deleteKey(); } catch (Exception ignored) { }
+        lock("Vault reset. All stored photos were deleted.");
     }
 
     // ---------- export ----------

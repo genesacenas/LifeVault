@@ -1,4 +1,4 @@
-# LifeVault v2.1 — Native Android Java (No Gradle)
+# LifeVault v2.1.1 — Native Android Java (No Gradle)
 
 Developer: Bain Amigo. App ID `com.bainamigo.lifevault`. Android 9 (API 28)+.
 
@@ -12,7 +12,7 @@ Developer: Bain Amigo. App ID `com.bainamigo.lifevault`. Android 9 (API 28)+.
 - AES-256-GCM, Android Keystore key that itself requires recent authentication
   (120 s window), so the app cannot decrypt without the user unlocking
 - Screenshots blocked, Recents preview hidden (FLAG_SECURE), viewer closes on lock
-- Reset Vault deletes all photos and the key
+- Reset Vault asks for a fresh biometric/screen-lock check, then deletes all photos and the key
 - Encryption/decryption runs off the main thread; images are downsampled
 
 ## Notes
