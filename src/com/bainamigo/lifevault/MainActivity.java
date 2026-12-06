@@ -2,7 +2,7 @@ package com.bainamigo.lifevault;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.BiometricPrompt;
+import android.hardware.biometrics.BiometricPrompt;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
